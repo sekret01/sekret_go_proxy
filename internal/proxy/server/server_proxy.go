@@ -80,7 +80,8 @@ func (s *ServerProxy) TunnelReaderHandler(tunWrapper TunnelNodeWrapper) {
 				s.logger.Info("Packet get")
 				msg.Buf.Free()
 			case core.MsgConnect:
-				s.connectAndRegistrate(msg.RequestId, msg.Data, &tunWrapper)
+				host := string(msg.Data)
+				s.connectAndRegistrate(msg.RequestId, host, &tunWrapper)
 				msg.Buf.Free()
 			case core.MsgData:
 				s.putMessageIntoChannel(msg.RequestId, &msg)
@@ -103,27 +104,23 @@ func (s *ServerProxy) TunnelReaderHandler(tunWrapper TunnelNodeWrapper) {
 
 func (s *ServerProxy) getOrCreateChannel(requestId core.RequestID) *proxy.SafeMessageChannel {
 	s.chanMutex.Lock()
+	defer s.chanMutex.Unlock()
 	if ch, ex := s.connChannels[requestId]; ex {
 		s.chanMutex.Unlock()
 		return ch
 	}
-	s.chanMutex.Unlock()
-
 	ch := proxy.NewSafeMessageChannel()
-
-	s.chanMutex.Lock()
-	defer s.chanMutex.Unlock()
 	s.connChannels[requestId] = ch
 	return ch
 }
 
-func (s *ServerProxy) connectAndRegistrate(requestId core.RequestID, decryptData []byte, tunnelNodeWrapper *TunnelNodeWrapper) {
+func (s *ServerProxy) connectAndRegistrate(requestId core.RequestID, host string, tunnelNodeWrapper *TunnelNodeWrapper) {
 	channel := s.getOrCreateChannel(requestId)
 	go func() {
-		targetCon, err := s.tunnelEngine.transport.Dial(string(decryptData))
+		targetCon, err := s.tunnelEngine.transport.Dial(host)
 		if err != nil {
 			s.logger.Debugf(func() string {
-				return "[connectAndRegistrate] Can not connect to target server [" + utils.BytesToString(decryptData, 20) + "] " + err.Error()
+				return "[connectAndRegistrate] Can not connect to target server [" + host + "] " + err.Error()
 			})
 			s.closeChannel(requestId)
 			s.tunnelEngine.sendCloseIntoTunnel(requestId, tunnelNodeWrapper)
@@ -160,7 +157,12 @@ func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.
 			return
 		case msg := <-channel.GetChannel():
 			targetCon.SetWriteDeadline(time.Now().Add(5 * time.Second)) // TODO-CHECK надо ли
-			targetCon.Write(msg.Data)
+			if _, err := targetCon.Write(msg.Data); err != nil {
+				msg.Buf.Free()
+				s.closeChannel(requestId)
+				proxy.CloseConnection(s.dispatcher, requestId)
+				channel.Close() // TODO-CHECK надо ли
+			}
 			msg.Buf.Free()
 		}
 	}
@@ -173,7 +175,6 @@ func (s *ServerProxy) targetConnectinoHandler(requestId core.RequestID, targetCo
 		s.tunnelEngine.sendCloseIntoTunnel(requestId, tunnelNodeWrapper)
 		s.closeChannel(requestId)
 		proxy.CloseConnection(s.dispatcher, requestId)
-
 	}()
 
 	buf := make([]byte, 16*1024)

@@ -267,8 +267,7 @@ func (s *ServerTunnelEngine) tunnelReader(ip string, tunnelNodeWrapper *TunnelNo
 			select {
 			case <-tunnelNodeWrapper.Node().Done():
 				buf.Free()
-			default:
-				msgChannel <- frameData
+			case msgChannel <- frameData:
 			}
 		}
 	}

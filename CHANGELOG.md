@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## [Unrelease]
+
+### Fixed
+- Убраны лишние deadlock-и
+- Копирование хоста перед buffer.Free()
+- Обработана ошибка после timeout [server_proxy.go -> conChannelReader(...)]
+- Гонка данных при создании каналов сообщений на подключение
+
 ## [1.3.2] 18.11.2026
 
 ### Added
