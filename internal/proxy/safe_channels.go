@@ -52,6 +52,8 @@ type SafeBufferChannel = SafeChannel[*BufferFrame]
 type SafeMessageChannel = SafeChannel[*core.MessageData]
 type SafeByteChannel = SafeChannel[[]byte]
 
-func NewSafeByteChannel() *SafeByteChannel       { return NewSafeChannel[[]byte](1000) }
-func NewSafeMessageChannel() *SafeMessageChannel { return NewSafeChannel[*core.MessageData](1000) }
-func NewSafeBufferChannel() *SafeBufferChannel   { return NewSafeChannel[*BufferFrame](1000) }
+func NewSafeByteChannel(cap int) *SafeByteChannel     { return NewSafeChannel[[]byte](cap) }
+func NewSafeBufferChannel(cap int) *SafeBufferChannel { return NewSafeChannel[*BufferFrame](cap) }
+func NewSafeMessageChannel(cap int) *SafeMessageChannel {
+	return NewSafeChannel[*core.MessageData](cap)
+}
