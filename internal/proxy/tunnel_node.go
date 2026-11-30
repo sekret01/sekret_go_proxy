@@ -4,38 +4,40 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/sekret01/sekret_go_proxy/internal/core"
 	"github.com/sekret01/sekret_go_proxy/pkg/logger"
 )
 
 type TunnelNode struct {
-	tunnelReadChan   *SafeBufferChannel
-	tunnelWriteChan  *SafeBufferChannel
-	framer           core.Framer
-	connMut          sync.Mutex
+	tunnelReadChan  *SafeBufferChannel
+	tunnelWriteChan *SafeBufferChannel
+	framer          core.Framer
+
+	writeTimeout   time.Duration
+	maxBatchFrames int
+	maxBatchBytes  int
+
+	closeOnce        sync.Once
 	remoteTunnelNode net.Conn
-	isRunning        bool
 	logger           logger.Logger
 	done             chan struct{}
 }
 
 func (t *TunnelNode) Stop() error {
-	t.logger.Debug("[Stop] Close tunnel")
-	select {
-	case <-t.done:
-	default:
-		close(t.done)
-	}
-	t.connMut.Lock()
-	t.isRunning = false
-	if t.remoteTunnelNode != nil {
-		t.remoteTunnelNode.Close()
-		t.remoteTunnelNode = nil
-	}
-	t.connMut.Unlock()
-	t.tunnelReadChan.Close()
-	t.tunnelWriteChan.Close()
+	t.closeOnce.Do(func() {
+		t.logger.Debug("[Stop] Close tunnel")
+		select {
+		case <-t.done:
+		default:
+			close(t.done)
+		}
+		_ = t.remoteTunnelNode.Close()
+		t.tunnelReadChan.Close()
+		t.tunnelWriteChan.Close()
+
+	})
 	return nil
 }
 
@@ -58,7 +60,7 @@ func (t *TunnelNode) Send(frame []byte, buf core.Buffer) error {
 			buf.Free()
 		}
 		t.logger.Debug("[Send] Tunnel is close, exit")
-		return nil
+		return core.ErrTunnelClosed
 	default:
 		if !t.tunnelWriteChan.Put(&BufferFrame{Frame: frame, Buf: buf}) {
 			if buf != nil {
@@ -93,6 +95,7 @@ func (t *TunnelNode) tunnelReader() {
 			if frameBuf != nil {
 				frameBuf.Free()
 			}
+			t.Stop()
 			return
 		}
 		if !t.tunnelReadChan.Put(&BufferFrame{Frame: frame, Buf: frameBuf}) {
@@ -104,31 +107,80 @@ func (t *TunnelNode) tunnelReader() {
 }
 
 func (t *TunnelNode) tunnelWriter() {
-	t.logger.Debug("[tunnelWriter] Run tunnelWriter")
+	ch := t.tunnelWriteChan.GetChannel()
+	frames := make(net.Buffers, 0, t.maxBatchFrames)
+	owners := make([]core.Buffer, 0, t.maxBatchFrames)
+
+	flush := func() error {
+		if len(frames) == 0 {
+			return nil
+		}
+		defer func() {
+			for _, o := range owners {
+				if o != nil {
+					o.Free()
+				}
+			}
+			frames, owners = frames[:0], owners[:0]
+		}()
+		if err := t.remoteTunnelNode.SetWriteDeadline(time.Now().Add(t.writeTimeout)); err != nil {
+			return err
+		}
+		b := frames
+		_, err := b.WriteTo(t.remoteTunnelNode)
+		return err
+	}
+
 	for {
 		select {
 		case <-t.done:
 			t.logger.Debug("[tunnelWriter] Get done signal, exit")
+			t.drainWriteChan()
 			return
-		case <-t.tunnelReadChan.done:
-			t.logger.Debug("[tunnelWriter] Read cheannel is close, exit")
-			return
-		case bufFrame := <-t.tunnelWriteChan.GetChannel():
-			t.connMut.Lock()
-			if t.remoteTunnelNode == nil {
-				t.logger.Debug("[tunnelWriter] remoteTunnelNode is nil, exit")
-				t.connMut.Unlock()
-				bufFrame.Buf.Free()
+		case bufFrame, ok := <-ch:
+			if !ok {
+				t.drainWriteChan()
 				return
 			}
-			_, err := t.remoteTunnelNode.Write(bufFrame.Frame) // TODO добавить WriteDeadline
-			t.connMut.Unlock()
-			bufFrame.Buf.Free()
-			if err != nil {
-				t.logger.Error("[tunnelWriter] Error in send data: " + err.Error())
+			frames = append(frames, bufFrame.Frame)
+			owners = append(owners, bufFrame.Buf)
+			n := len(bufFrame.Frame)
+		gather:
+			for len(frames) < t.maxBatchFrames && n < t.maxBatchBytes {
+				select {
+				case bf2, ok2 := <-ch:
+					if !ok2 {
+						break gather
+					}
+					frames = append(frames, bf2.Frame)
+					owners = append(owners, bf2.Buf)
+					n += len(bf2.Frame)
+				default:
+					break gather
+				}
+			}
+			if err := flush(); err != nil {
+				t.logger.Error("[tunnelWriter] " + err.Error())
 				t.Stop()
+				t.drainWriteChan()
 				return
 			}
+		}
+	}
+}
+
+func (t *TunnelNode) drainWriteChan() {
+	for {
+		select {
+		case buf, ok := <-t.tunnelWriteChan.GetChannel():
+			if !ok {
+				return
+			}
+			if buf != nil && buf.Buf != nil {
+				buf.Buf.Free()
+			}
+		default:
+			return
 		}
 	}
 }
@@ -139,9 +191,11 @@ func NewTunnelNode(remoteConn net.Conn, framer core.Framer) *TunnelNode {
 		tunnelWriteChan:  NewSafeBufferChannel(1000), // TODO-EDIT cfg
 		remoteTunnelNode: remoteConn,
 		framer:           framer,
-		isRunning:        true,
 		logger:           logger.GetLoggerHub().WithModule("TunnelNode"),
 		done:             make(chan struct{}),
+		writeTimeout:     30 * time.Second, // TODO-EDIT cfg
+		maxBatchFrames:   32,               // TODO-EDIT cfg
+		maxBatchBytes:    64 << 10,         // TODO-EDIT cfg
 	}
 	go node.tunnelReader()
 	go node.tunnelWriter()
