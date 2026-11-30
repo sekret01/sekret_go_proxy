@@ -274,10 +274,6 @@ func (s *ServerTunnelEngine) tunnelReader(ip string, tunnelNodeWrapper *TunnelNo
 }
 
 func (s *ServerTunnelEngine) sendIntoTunnel(requestId core.RequestID, msgType core.MessageType, payload []byte, tunnelNodeWrapper *TunnelNodeWrapper) error {
-	s.logger.Debugf(func() string {
-		return "[sendIntoTunnel] Prepeare new msg: requestId: [" + utils.RequestIdToString(requestId) + "], msgType: [" + utils.MessageTypeToHexString(msgType) +
-			"], msg: [" + utils.BytesToString(payload, 20) + "]"
-	})
 	encodeBuf := buffers.GetBuf(len(payload) + core.BYTE_32) // TODO определять по Encryptor, там длина больше чем исходный payload
 	payloadEncode := tunnelNodeWrapper.Moduls.Encryptor.EncryptTo(encodeBuf.Bytes(), payload)
 	frameBuf := buffers.GetBuf(len(payloadEncode) + s.framer.HeaderSize() + core.BYTE_16) // TODO аналогично, решить с длинной

@@ -135,8 +135,8 @@ func (t *TunnelNode) tunnelWriter() {
 
 func NewTunnelNode(remoteConn net.Conn, framer core.Framer) *TunnelNode {
 	node := &TunnelNode{
-		tunnelReadChan:   NewSafeBufferChannel(),
-		tunnelWriteChan:  NewSafeBufferChannel(),
+		tunnelReadChan:   NewSafeBufferChannel(1000), // TODO-EDIT cfg
+		tunnelWriteChan:  NewSafeBufferChannel(1000), // TODO-EDIT cfg
 		remoteTunnelNode: remoteConn,
 		framer:           framer,
 		isRunning:        true,

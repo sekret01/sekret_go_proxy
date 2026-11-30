@@ -88,9 +88,7 @@ func (s *ServerProxy) TunnelReaderHandler(tunWrapper TunnelNodeWrapper) {
 			case core.MsgClose:
 				s.closeChannel(msg.RequestId)
 				conWrapper, ok := s.dispatcher.Find(msg.RequestId)
-				s.logger.Debug("[TunnelReaderHandler] Get close message [" + utils.RequestIdToString(msg.RequestId) + "]")
 				if !ok {
-					s.logger.Debug("[TunnelReaderHandler] ERROR: not found connection [" + utils.RequestIdToString(msg.RequestId) + "]")
 					msg.Buf.Free()
 					continue
 				}
@@ -109,7 +107,7 @@ func (s *ServerProxy) getOrCreateChannel(requestId core.RequestID) *proxy.SafeMe
 		s.chanMutex.Unlock()
 		return ch
 	}
-	ch := proxy.NewSafeMessageChannel()
+	ch := proxy.NewSafeMessageChannel(1000) // TODO-EDIT cfg
 	s.connChannels[requestId] = ch
 	return ch
 }
@@ -147,13 +145,9 @@ func (s *ServerProxy) putMessageIntoChannel(requestId core.RequestID, msg *core.
 }
 
 func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.SafeMessageChannel, targetCon net.Conn) {
-	s.logger.Debug("[conChannelReader] start read chan for [" + utils.RequestIdToString(requestId) + " ]")
 	for {
 		select {
 		case <-channel.Done():
-			s.logger.Debugf(func() string {
-				return "[conChannelReader] finish chan chan for [" + utils.RequestIdToString(requestId) + "]"
-			})
 			return
 		case msg := <-channel.GetChannel():
 			targetCon.SetWriteDeadline(time.Now().Add(5 * time.Second)) // TODO-CHECK надо ли
@@ -162,6 +156,7 @@ func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.
 				s.closeChannel(requestId)
 				proxy.CloseConnection(s.dispatcher, requestId)
 				channel.Close() // TODO-CHECK надо ли
+				return
 			}
 			msg.Buf.Free()
 		}
