@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"sync"
+
+	"github.com/sekret01/sekret_go_proxy/internal/core"
 )
 
 type OverflowPolicy int
@@ -61,6 +63,19 @@ func (q *PriorityQueue) PutBulk(fr *BufferFrame) bool {
 	return q.put(&q.bulk, q.maxBulk, q.polBulk, fr)
 }
 
+func (q *PriorityQueue) PutForPrioLevel(prioLvl ClassifyPrioLevel, fr *BufferFrame) bool {
+	switch prioLvl {
+	case PrioControl:
+		return q.PutControl(fr)
+	case PrioYoung:
+		return q.PutYoung(fr)
+	case PrioBulk:
+		return q.PutBulk(fr)
+	default:
+		return false
+	}
+}
+
 func (q *PriorityQueue) put(dst *[]*BufferFrame, limit int, pol OverflowPolicy, fr *BufferFrame) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -114,6 +129,50 @@ func (q *PriorityQueue) Get() (*BufferFrame, bool) {
 		}
 		q.cond.Wait()
 	}
+}
+
+func (q *PriorityQueue) GetBatch(dst []*BufferFrame, maxBytes int) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for {
+		n, total := 0, 0
+		for n < len(dst) {
+			src := q.pickLocked() // control → young → bulk
+			if src == nil || len(*src) == 0 {
+				break
+			}
+			sz := len((*src)[0].Frame)
+			if n > 0 && total+sz > maxBytes {
+				break // не рвём батч, оставляем на следующий раунд
+			}
+			fr := (*src)[0]
+			(*src)[0] = nil
+			*src = (*src)[1:]
+			dst[n] = fr
+			n++
+			total += sz
+		}
+		if n > 0 {
+			q.cond.Broadcast() // один раз на батч, не на кадр
+			return n, nil
+		}
+		if q.closed || q.done {
+			return 0, core.ErrTunnelClosed
+		}
+		q.cond.Wait()
+	}
+}
+
+func (q *PriorityQueue) pickLocked() *[]*BufferFrame {
+	switch {
+	case len(q.control) > 0:
+		return &q.control
+	case len(q.young) > 0:
+		return &q.young
+	case len(q.bulk) > 0:
+		return &q.bulk
+	}
+	return nil
 }
 
 func (q *PriorityQueue) Close() {

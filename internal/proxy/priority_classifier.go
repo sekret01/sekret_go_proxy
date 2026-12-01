@@ -6,10 +6,10 @@ import (
 	"github.com/sekret01/sekret_go_proxy/internal/core"
 )
 
-type ClassifyType uint8
+type ClassifyPrioLevel uint8
 
 const (
-	PrioControl ClassifyType = iota
+	PrioControl ClassifyPrioLevel = iota
 	PrioYoung
 	PrioBulk
 )
@@ -20,7 +20,7 @@ type PriorityClassifier struct {
 	youngLimit int64
 }
 
-func (c *PriorityClassifier) Classify(t core.MessageType, id core.RequestID, n int) ClassifyType {
+func (c *PriorityClassifier) Classify(t core.MessageType, id core.RequestID, n int) ClassifyPrioLevel {
 	switch t {
 	case core.MsgConnect, core.MsgClose, core.MsgPacket, core.MsgError:
 		return PrioControl
