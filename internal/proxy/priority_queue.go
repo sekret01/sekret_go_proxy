@@ -67,9 +67,6 @@ func (q *PriorityQueue) put(dst *[]*BufferFrame, limit int, pol OverflowPolicy, 
 
 	for {
 		if q.closed {
-			q.mu.Unlock()
-			fr.Buf.Free()
-			q.mu.Lock()
 			return false
 		}
 		if limit == 0 || len(*dst) < limit {
@@ -79,9 +76,6 @@ func (q *PriorityQueue) put(dst *[]*BufferFrame, limit int, pol OverflowPolicy, 
 		}
 		switch pol {
 		case Drop:
-			q.mu.Unlock()
-			fr.Buf.Free()
-			q.mu.Lock()
 			return false
 		case Block:
 			q.cond.Wait()
@@ -138,13 +132,14 @@ func (q *PriorityQueue) Shutdown() {
 	q.mu.Unlock()
 	q.cond.Broadcast()
 
-	for _, fr := range ctrl {
-		fr.Buf.Free()
+	clearBuf := func([]*BufferFrame) {
+		for _, fr := range ctrl {
+			if fr.Buf != nil {
+				fr.Buf.Free()
+			}
+		}
 	}
-	for _, fr := range yng {
-		fr.Buf.Free()
-	}
-	for _, fr := range blk {
-		fr.Buf.Free()
-	}
+	clearBuf(ctrl)
+	clearBuf(yng)
+	clearBuf(blk)
 }
