@@ -94,6 +94,7 @@ func (s *ServerProxy) TunnelReaderHandler(tunWrapper TunnelNodeWrapper) {
 				}
 				conWrapper.Conn.Close()
 				proxy.CloseConnection(s.dispatcher, msg.RequestId)
+				tunWrapper.Node().GetClassifier().DeleteNote(msg.RequestId)
 				msg.Buf.Free()
 			}
 		}
@@ -126,7 +127,7 @@ func (s *ServerProxy) connectAndRegistrate(requestId core.RequestID, host string
 		}
 		s.dispatcher.Register(requestId, targetCon, core.ProtoTest, true)
 		go s.targetConnectinoHandler(requestId, targetCon, tunnelNodeWrapper)
-		go s.conChannelReader(requestId, channel, targetCon)
+		go s.conChannelReader(requestId, channel, targetCon, tunnelNodeWrapper)
 	}()
 }
 
@@ -144,7 +145,7 @@ func (s *ServerProxy) putMessageIntoChannel(requestId core.RequestID, msg *core.
 	}
 }
 
-func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.SafeMessageChannel, targetCon net.Conn) {
+func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.SafeMessageChannel, targetCon net.Conn, tunnelNodeWrapper *TunnelNodeWrapper) {
 	for {
 		select {
 		case <-channel.Done():
@@ -156,6 +157,7 @@ func (s *ServerProxy) conChannelReader(requestId core.RequestID, channel *proxy.
 				s.closeChannel(requestId)
 				proxy.CloseConnection(s.dispatcher, requestId)
 				channel.Close() // TODO-CHECK надо ли
+				tunnelNodeWrapper.Node().GetClassifier().DeleteNote(requestId)
 				return
 			}
 			msg.Buf.Free()
@@ -170,6 +172,7 @@ func (s *ServerProxy) targetConnectinoHandler(requestId core.RequestID, targetCo
 		s.tunnelEngine.sendCloseIntoTunnel(requestId, tunnelNodeWrapper)
 		s.closeChannel(requestId)
 		proxy.CloseConnection(s.dispatcher, requestId)
+		tunnelNodeWrapper.Node().GetClassifier().DeleteNote(requestId)
 	}()
 
 	buf := make([]byte, 16*1024)

@@ -328,9 +328,11 @@ func (c *ClientProxy) listenTunnelMessages(tunnelEngine *TunnelEngine) {
 				}
 			case core.MsgClose:
 				proxy.CloseConnection(c.dispatcher, msg.RequestId)
+				tunnelEngine.tunnelNode.GetClassifier().DeleteNote(msg.RequestId)
 			case core.MsgError:
 				requestCon.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 				proxy.CloseConnection(c.dispatcher, msg.RequestId)
+				tunnelEngine.tunnelNode.GetClassifier().DeleteNote(msg.RequestId)
 			}
 			msg.Buf.Free()
 		}
