@@ -20,6 +20,13 @@ type PriorityClassifier struct {
 	youngLimit int64
 }
 
+func NewPriorityClassifier(byteLimit int) *PriorityClassifier {
+	return &PriorityClassifier{
+		sent:       map[core.RequestID]int64{},
+		youngLimit: int64(byteLimit),
+	}
+}
+
 func (c *PriorityClassifier) Classify(t core.MessageType, id core.RequestID, n int) ClassifyPrioLevel {
 	switch t {
 	case core.MsgConnect, core.MsgClose, core.MsgPacket, core.MsgError:

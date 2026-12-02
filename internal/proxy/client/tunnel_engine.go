@@ -219,7 +219,7 @@ func (t *TunnelEngine) sendIntoTunnel(requestId core.RequestID, msgType core.Mes
 		frameBuf.Free()
 		return err
 	}
-	t.tunnelNode.Send(frame, frameBuf)
+	t.tunnelNode.Send(msgType, requestId, frame, frameBuf)
 	return nil
 }
 

@@ -284,7 +284,7 @@ func (s *ServerTunnelEngine) sendIntoTunnel(requestId core.RequestID, msgType co
 		frameBuf.Free()
 		return err
 	}
-	tunnelNodeWrapper.Node().Send(frame, frameBuf)
+	tunnelNodeWrapper.Node().Send(msgType, requestId, frame, frameBuf)
 	return nil
 }
 

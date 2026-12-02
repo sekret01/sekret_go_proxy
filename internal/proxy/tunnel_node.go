@@ -11,9 +11,12 @@ import (
 )
 
 type TunnelNode struct {
-	tunnelReadChan  *SafeBufferChannel
-	tunnelWriteChan *SafeBufferChannel
-	framer          core.Framer
+	framer         core.Framer
+	tunnelReadChan *SafeBufferChannel
+	// tunnelWriteChan *SafeBufferChannel // TODO заменить на PriorityQueue + PriorityClassifier
+
+	prioClassifier   *PriorityClassifier
+	tunnelWriteQueue *PriorityQueue
 
 	writeTimeout   time.Duration
 	maxBatchFrames int
@@ -35,7 +38,7 @@ func (t *TunnelNode) Stop() error {
 		}
 		_ = t.remoteTunnelNode.Close()
 		t.tunnelReadChan.Close()
-		t.tunnelWriteChan.Close()
+		t.tunnelWriteQueue.Shutdown()
 
 	})
 	return nil
@@ -49,11 +52,11 @@ func (t *TunnelNode) GetReadChan() *SafeBufferChannel {
 	return t.tunnelReadChan
 }
 
-func (t *TunnelNode) GetWriteChan() *SafeBufferChannel {
-	return t.tunnelWriteChan
+func (t *TunnelNode) GetWriteChan() *PriorityQueue {
+	return t.tunnelWriteQueue
 }
 
-func (t *TunnelNode) Send(frame []byte, buf core.Buffer) error {
+func (t *TunnelNode) Send(msgType core.MessageType, id core.RequestID, frame []byte, buf core.Buffer) error {
 	select {
 	case <-t.done:
 		if buf != nil {
@@ -62,7 +65,12 @@ func (t *TunnelNode) Send(frame []byte, buf core.Buffer) error {
 		t.logger.Debug("[Send] Tunnel is close, exit")
 		return core.ErrTunnelClosed
 	default:
-		if !t.tunnelWriteChan.Put(&BufferFrame{Frame: frame, Buf: buf}) {
+		prioLvl := t.prioClassifier.Classify(msgType, id, len(frame))
+		if msgType == core.MsgClose {
+			t.prioClassifier.DeleteNote(id)
+		}
+		bufFrame := &BufferFrame{Frame: frame, Buf: buf}
+		if !t.tunnelWriteQueue.PutForPrioLevel(prioLvl, bufFrame) {
 			if buf != nil {
 				buf.Free()
 			}
@@ -107,7 +115,7 @@ func (t *TunnelNode) tunnelReader() {
 }
 
 func (t *TunnelNode) tunnelWriter() {
-	ch := t.tunnelWriteChan.GetChannel()
+	queue := t.tunnelWriteQueue
 	frames := make(net.Buffers, 0, t.maxBatchFrames)
 	owners := make([]core.Buffer, 0, t.maxBatchFrames)
 
@@ -130,65 +138,96 @@ func (t *TunnelNode) tunnelWriter() {
 		_, err := b.WriteTo(t.remoteTunnelNode)
 		return err
 	}
-
+	batch := make([]*BufferFrame, t.maxBatchFrames)
 	for {
-		select {
-		case <-t.done:
-			t.logger.Debug("[tunnelWriter] Get done signal, exit")
-			t.drainWriteChan()
+
+		n, err := queue.GetBatch(batch, t.maxBatchBytes)
+		if err != nil {
+			queue.Close()
+			// t.drainWriteChan()
 			return
-		case bufFrame, ok := <-ch:
-			if !ok {
-				t.drainWriteChan()
-				return
-			}
-			frames = append(frames, bufFrame.Frame)
-			owners = append(owners, bufFrame.Buf)
-			n := len(bufFrame.Frame)
-		gather:
-			for len(frames) < t.maxBatchFrames && n < t.maxBatchBytes {
-				select {
-				case bf2, ok2 := <-ch:
-					if !ok2 {
-						break gather
-					}
-					frames = append(frames, bf2.Frame)
-					owners = append(owners, bf2.Buf)
-					n += len(bf2.Frame)
-				default:
-					break gather
-				}
-			}
-			if err := flush(); err != nil {
-				t.logger.Error("[tunnelWriter] " + err.Error())
-				t.Stop()
-				t.drainWriteChan()
-				return
-			}
 		}
+		for i := 0; i < n; i++ {
+			frames = append(frames, batch[i].Frame)
+			owners = append(owners, batch[i].Buf)
+			batch[i] = nil
+		}
+		if err := flush(); err != nil {
+			t.Stop()
+			queue.Close()
+			// t.drainWriteChan()
+			return
+		}
+
+		// 	select {
+		// 	case <-t.done:
+		// 		t.logger.Debug("[tunnelWriter] Get done signal, exit")
+		// 		t.drainWriteChan()
+		// 		return
+		// 	// case bufFrame, ok := <-ch:
+		// 	default:
+		// 	}
+		// 	bufFrame, ok := queue.Get()
+		// 	if !ok {
+		// 		t.drainWriteChan()
+		// 		return
+		// 	}
+		// 	frames = append(frames, bufFrame.Frame)
+		// 	owners = append(owners, bufFrame.Buf)
+		// 	n := len(bufFrame.Frame)
+		// gather:
+		// 	for len(frames) < t.maxBatchFrames && n < t.maxBatchBytes {
+		// 		select {
+		// 		case bf2, ok2 := <-ch:
+		// 			if !ok2 {
+		// 				break gather
+		// 			}
+		// 			frames = append(frames, bf2.Frame)
+		// 			owners = append(owners, bf2.Buf)
+		// 			n += len(bf2.Frame)
+		// 		default:
+		// 			break gather
+		// 		}
+
+		// 		bf2, ok2 := queue.Get()
+		// 		if !ok2 {
+		// 			break gather
+		// 		}
+		// 		frames = append(frames, bf2.Frame)
+		// 		owners = append(owners, bf2.Buf)
+		// 		n += len(bf2.Frame)
+		// 	}
+		// 	if err := flush(); err != nil {
+		// 		t.logger.Error("[tunnelWriter] " + err.Error())
+		// 		t.Stop()
+		// 		t.drainWriteChan()
+		// 		return
+		// 	}
+		//}
 	}
 }
 
 func (t *TunnelNode) drainWriteChan() {
-	for {
-		select {
-		case buf, ok := <-t.tunnelWriteChan.GetChannel():
-			if !ok {
-				return
-			}
-			if buf != nil && buf.Buf != nil {
-				buf.Buf.Free()
-			}
-		default:
-			return
-		}
-	}
+	// for {
+	// 	select {
+	// 	case buf, ok := <-t.tunnelWriteChan.GetChannel():
+	// 		if !ok {
+	// 			return
+	// 		}
+	// 		if buf != nil && buf.Buf != nil {
+	// 			buf.Buf.Free()
+	// 		}
+	// 	default:
+	// 		return
+	// 	}
+	// }
 }
 
 func NewTunnelNode(remoteConn net.Conn, framer core.Framer) *TunnelNode {
 	node := &TunnelNode{
-		tunnelReadChan:   NewSafeBufferChannel(1000), // TODO-EDIT cfg
-		tunnelWriteChan:  NewSafeBufferChannel(1000), // TODO-EDIT cfg
+		tunnelReadChan:   NewSafeBufferChannel(1000),                           // TODO-EDIT cfg
+		tunnelWriteQueue: NewPriorityQueue(64, 256, 1024, Block, Block, Block), // TODO-EDIT cfg
+		prioClassifier:   NewPriorityClassifier(64 * 1024 * 1024),
 		remoteTunnelNode: remoteConn,
 		framer:           framer,
 		logger:           logger.GetLoggerHub().WithModule("TunnelNode"),

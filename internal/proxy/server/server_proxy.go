@@ -175,7 +175,7 @@ func (s *ServerProxy) targetConnectinoHandler(requestId core.RequestID, targetCo
 	buf := make([]byte, 16*1024)
 	for {
 		select {
-		case <-tunnelNodeWrapper.Node().GetWriteChan().Done():
+		case <-tunnelNodeWrapper.Node().Done():
 			s.logger.Debug("[targetConnectinoHandler] Tunnel is closed, exit targetConnectinoHandler [" + utils.RequestIdToString(requestId) + "]")
 			return
 		default:
